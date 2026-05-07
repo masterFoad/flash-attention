@@ -16,6 +16,7 @@ import os
 import statistics
 import sys
 import time
+import types
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -35,6 +36,28 @@ _spec.loader.exec_module(_policy_mod)
 SplitKVState = _policy_mod.SplitKVState
 legacy_num_splits = _policy_mod.legacy_num_splits
 memetic_v0_num_splits = _policy_mod.memetic_v0_num_splits
+
+
+def _bootstrap_flash_attn_namespace():
+    """Import FA4 source without importing the top-level FA2 CUDA package.
+
+    The repository root contains ``flash_attn/__init__.py`` for FA2, and that
+    eagerly imports ``flash_attn_2_cuda``.  This benchmark is for the FA4 CuTe
+    Python package, so source-tree runs should expose ``flash_attn`` as a
+    namespace package rooted at this checkout instead of executing FA2 init.
+    """
+
+    flash_attn_root = REPO_ROOT / "flash_attn"
+    mod = sys.modules.get("flash_attn")
+    if mod is None:
+        mod = types.ModuleType("flash_attn")
+        mod.__path__ = [str(flash_attn_root)]
+        mod.__package__ = "flash_attn"
+        sys.modules["flash_attn"] = mod
+    elif hasattr(mod, "__path__"):
+        paths = list(mod.__path__)
+        if str(flash_attn_root) not in paths:
+            mod.__path__.insert(0, str(flash_attn_root))
 
 
 @contextmanager
@@ -92,12 +115,34 @@ def _cuda_time_ms(fn, repeats: int, warmup: int):
 
 def benchmark(args):
     import torch
+
+    device = torch.device("cuda")
+    major, minor = torch.cuda.get_device_capability(device)
+    arch = major * 10 + minor
+    num_sms = torch.cuda.get_device_properties(device).multi_processor_count
+    if arch // 10 not in [10, 11]:
+        result = {
+            "mode": "benchmark",
+            "status": "unsupported",
+            "reason": "FA4 SplitKV forward is currently enabled only for SM100/SM110 in interface.py",
+            "device": torch.cuda.get_device_name(device),
+            "compute_capability": f"{major}.{minor}",
+            "num_sms": num_sms,
+            "rows": [],
+        }
+        if args.output:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.output).write_text(json.dumps(result, indent=2))
+        print(json.dumps(result, indent=2), flush=True)
+        if args.fail_if_unsupported:
+            raise SystemExit(2)
+        return
+
+    _bootstrap_flash_attn_namespace()
     from flash_attn.cute.interface import flash_attn_func
 
     torch.manual_seed(args.seed)
-    device = torch.device("cuda")
     dtype = getattr(torch, args.dtype)
-    num_sms = torch.cuda.get_device_properties(device).multi_processor_count
     rows = []
 
     for b in args.batch:
@@ -192,6 +237,11 @@ def main():
     b.add_argument("--sweep-splits", action="store_true")
     b.add_argument("--seed", type=int, default=123)
     b.add_argument("--output")
+    b.add_argument(
+        "--fail-if-unsupported",
+        action="store_true",
+        help="Exit non-zero instead of writing an unsupported result on non-SM100/SM110 GPUs.",
+    )
     b.set_defaults(func=benchmark)
 
     args = p.parse_args()

@@ -8,6 +8,10 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      volumes:
+        - name: src-archive
+          configMap:
+            name: flashattn-memetic-splitkv-src
       containers:
         - name: bench
           image: pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel
@@ -17,6 +21,10 @@ spec:
               nvidia.com/gpu: 1
             requests:
               nvidia.com/gpu: 1
+          volumeMounts:
+            - name: src-archive
+              mountPath: /src-archive
+              readOnly: true
           env:
             - name: HOME
               value: /tmp/flashattn-home
@@ -26,14 +34,10 @@ spec:
               value: /tmp/flashattn-home/.cache/torch
             - name: TRITON_CACHE_DIR
               value: /tmp/flashattn-home/.cache/triton
-            - name: FLASHATTN_REPO
-              value: masterFoad/flash-attention
-            - name: FLASHATTN_BRANCH
-              value: foad/memetic-splitkv-roi
+            - name: FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED
+              value: "1"
             - name: RESULT_DIR
               value: /tmp/flashattn-bench-results
-            - name: MAX_JOBS
-              value: "8"
           command: ["/bin/bash", "-lc"]
           args:
             - |
@@ -41,45 +45,23 @@ spec:
               mkdir -p "$HOME" "$XDG_CACHE_HOME" "$RESULT_DIR" /tmp/flashattn-src
               python -m pip install --upgrade pip setuptools wheel packaging ninja
 
+              tar -xzf /src-archive/fa4_cute_py.tgz -C /tmp/flashattn-src
               cd /tmp/flashattn-src
-              python - <<'PY'
-              import os, tarfile, urllib.request
-              repo = os.environ['FLASHATTN_REPO']
-              branch = os.environ['FLASHATTN_BRANCH']
-              url = f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{branch}"
-              out = "/tmp/flashattn-src/src.tgz"
-              print("downloading", url)
-              urllib.request.urlretrieve(url, out)
-              with tarfile.open(out, "r:gz") as tf:
-                  tf.extractall("/tmp/flashattn-src")
-              PY
-              SRC_DIR=$(find /tmp/flashattn-src -maxdepth 1 -type d -name 'flash-attention-*' | head -n1)
-              cd "$SRC_DIR"
 
-              # GitHub branch tarballs do not include submodules. Fetch the
-              # pinned Cutlass submodule needed by setup.py for CUDA builds.
-              python - <<'PY'
-              import os, shutil, tarfile, urllib.request
-              cutlass_commit = "7127592069c2fe01b041e174ba4345ef9b279671"
-              url = f"https://codeload.github.com/NVIDIA/cutlass/tar.gz/{cutlass_commit}"
-              out = "/tmp/flashattn-src/cutlass.tgz"
-              print("downloading", url)
-              urllib.request.urlretrieve(url, out)
-              shutil.rmtree("csrc/cutlass", ignore_errors=True)
-              os.makedirs("csrc/cutlass", exist_ok=True)
-              with tarfile.open(out, "r:gz") as tf:
-                  root = tf.getmembers()[0].name.split('/')[0]
-                  for member in tf.getmembers():
-                      if member.name == root:
-                          continue
-                      member.name = member.name[len(root) + 1:]
-                      tf.extract(member, "csrc/cutlass")
-              PY
+              # Install only the FA4 CuTe Python package.  Do not install the
+              # repository root here: root install builds FA2 CUDA extensions and
+              # wastes the OpenShift GPU before this SplitKV policy test starts.
+              python -m pip install -e "flash_attn/cute[dev]" --no-build-isolation
 
-              # Build/install the fork branch in a writable user environment.  This is
-              # intentionally a real install instead of patching site-packages, because
-              # flash-attn has compiled extensions and CuTe/CUDA import paths.
-              python -m pip install -v . --no-build-isolation
+              python - <<'PY'
+              import json, torch
+              props = torch.cuda.get_device_properties(0)
+              print(json.dumps({
+                  "device": torch.cuda.get_device_name(0),
+                  "compute_capability": f"{torch.cuda.get_device_capability(0)[0]}.{torch.cuda.get_device_capability(0)[1]}",
+                  "num_sms": props.multi_processor_count,
+              }, indent=2), flush=True)
+              PY
 
               python benchmarks/benchmark_memetic_splitkv_policy.py policy-grid \
                 --num-sms "$(python - <<'PY'
