@@ -18,6 +18,7 @@ from cutlass import Int32, Float32
 from quack.compile_utils import make_fake_tensor as fake_tensor
 from flash_attn.cute.cache_utils import get_jit_cache
 from flash_attn.cute.testing import is_fake_mode
+from flash_attn.cute.splitkv_policy import SplitKVState, select_num_splits
 
 
 if os.environ.get("CUTE_DSL_PTXAS_PATH", None) is not None:
@@ -253,13 +254,10 @@ torch2cute_dtype_map = {
 
 
 def num_splits_heuristic(total_mblocks, num_SMs, num_n_blocks, max_splits):
-    # If num_n_blocks is too small, use 1 split. For example, we never split for hdim = 128 and seqlen_k = 512.
-    if num_n_blocks <= 4:
-        return 1
-
-    # NOTE: We should revisit this heuristic after persistence is supported for split KV.
-    # Sometimes, it's ideal to over-schedule splits for better efficiency.
-    return min(num_SMs // total_mblocks, max_splits, num_n_blocks)
+    # Keep the public helper name stable, but delegate to a bounded, opt-in
+    # policy surface so benchmark jobs can compare legacy vs candidate formulas
+    # without changing attention semantics.
+    return select_num_splits(SplitKVState(total_mblocks, num_SMs, num_n_blocks, max_splits))
 
 
 def _resolve_causal_local_window(causal, window_size_left, window_size_right, mask_mod=None):

@@ -1,0 +1,110 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: flashattn-bench-memetic-splitkv-local
+  namespace: wdu-research
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      volumes:
+        - name: memetic-files
+          configMap:
+            name: flashattn-memetic-splitkv-files
+      containers:
+        - name: bench
+          image: pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel
+          imagePullPolicy: IfNotPresent
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+            requests:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: memetic-files
+              mountPath: /memetic-files
+              readOnly: true
+          env:
+            - name: HOME
+              value: /tmp/flashattn-home
+            - name: XDG_CACHE_HOME
+              value: /tmp/flashattn-home/.cache
+            - name: TORCH_HOME
+              value: /tmp/flashattn-home/.cache/torch
+            - name: TRITON_CACHE_DIR
+              value: /tmp/flashattn-home/.cache/triton
+            - name: FLASHATTN_REPO
+              value: masterFoad/flash-attention
+            - name: FLASHATTN_BRANCH
+              value: main
+            - name: RESULT_DIR
+              value: /tmp/flashattn-bench-results
+            - name: MAX_JOBS
+              value: "8"
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euxo pipefail
+              mkdir -p "$HOME" "$XDG_CACHE_HOME" "$RESULT_DIR" /tmp/flashattn-src
+              python -m pip install --upgrade pip setuptools wheel packaging ninja
+
+              cd /tmp/flashattn-src
+              python - <<'PY'
+              import os, tarfile, urllib.request
+              repo = os.environ['FLASHATTN_REPO']
+              branch = os.environ['FLASHATTN_BRANCH']
+              url = f"https://codeload.github.com/{repo}/tar.gz/refs/heads/{branch}"
+              out = "/tmp/flashattn-src/src.tgz"
+              print("downloading", url)
+              urllib.request.urlretrieve(url, out)
+              with tarfile.open(out, "r:gz") as tf:
+                  tf.extractall("/tmp/flashattn-src")
+              PY
+              SRC_DIR=$(find /tmp/flashattn-src -maxdepth 1 -type d -name 'flash-attention-*' | head -n1)
+              cd "$SRC_DIR"
+
+              # GitHub branch tarballs do not include submodules. Fetch the
+              # pinned Cutlass submodule needed by setup.py for CUDA builds.
+              python - <<'PY'
+              import os, shutil, tarfile, urllib.request
+              cutlass_commit = "7127592069c2fe01b041e174ba4345ef9b279671"
+              url = f"https://codeload.github.com/NVIDIA/cutlass/tar.gz/{cutlass_commit}"
+              out = "/tmp/flashattn-src/cutlass.tgz"
+              print("downloading", url)
+              urllib.request.urlretrieve(url, out)
+              shutil.rmtree("csrc/cutlass", ignore_errors=True)
+              os.makedirs("csrc/cutlass", exist_ok=True)
+              with tarfile.open(out, "r:gz") as tf:
+                  root = tf.getmembers()[0].name.split('/')[0]
+                  for member in tf.getmembers():
+                      if member.name == root:
+                          continue
+                      member.name = member.name[len(root) + 1:]
+                      tf.extract(member, "csrc/cutlass")
+              PY
+
+              # Overlay local proof-branch files from ConfigMap. This avoids needing
+              # GitHub push credentials before the first OpenShift proof run.
+              cp /memetic-files/interface.py flash_attn/cute/interface.py
+              cp /memetic-files/splitkv_policy.py flash_attn/cute/splitkv_policy.py
+              cp /memetic-files/benchmark_memetic_splitkv_policy.py benchmarks/benchmark_memetic_splitkv_policy.py
+
+              python -m pip install -v . --no-build-isolation
+
+              python benchmarks/benchmark_memetic_splitkv_policy.py policy-grid \
+                --num-sms "$(python - <<'PY'
+              import torch
+              print(torch.cuda.get_device_properties(0).multi_processor_count)
+              PY
+              )" | tee "$RESULT_DIR/policy_grid.json"
+
+              python benchmarks/benchmark_memetic_splitkv_policy.py benchmark \
+                --causal --dtype bfloat16 --batch 1 2 4 --seqlen-q 1 128 \
+                --seqlen-k 16384 65536 --model 32:8:128 --repeats 20 --warmup 5 \
+                --sweep-splits --max-splits 32 \
+                --output "$RESULT_DIR/results_memetic_splitkv.json" \
+                | tee "$RESULT_DIR/bench.log"
+
+              echo "RESULT_DIR=$RESULT_DIR"
+              ls -lah "$RESULT_DIR"
