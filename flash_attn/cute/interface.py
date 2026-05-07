@@ -16,7 +16,7 @@ import cutlass
 import cutlass.cute as cute
 from cutlass import Int32, Float32
 from quack.compile_utils import make_fake_tensor as fake_tensor
-from flash_attn.cute.cache_utils import get_jit_cache
+from flash_attn.cute.cache_utils import get_jit_cache, make_compile_key
 from flash_attn.cute.testing import is_fake_mode
 
 
@@ -674,49 +674,53 @@ def _flash_attn_fwd(
         sparse_kv = None
         disable_sparse_kv_bitmask = None
 
-    compile_key = (
-        dtype,
-        head_dim,
-        head_dim_v,
-        qhead_per_kvhead,
-        causal,
-        score_mod_hash,
-        mask_mod_hash,
-        use_block_sparsity,
-        block_sparse_broadcast_pattern,
-        aux_tensor_metadata,
-        lse is None,
-        cu_seqlens_q is None,
-        cu_seqlens_k is None,
-        seqused_q is None,
-        seqused_k is None,
-        page_table is not None,
-        window_size_left is not None,
-        window_size_right is not None,
-        learnable_sink is not None,
-        q_descale is not None,
-        k_descale is not None,
-        v_descale is not None,
-        block_sparse_tensors is None or block_sparse_tensors.cu_total_m_blocks is None,
-        block_sparse_tensors is None or block_sparse_tensors.cu_block_idx_offsets is None,
-        tile_m,
-        tile_n,
-        q_stage,
-        num_threads,
-        is_split_kv,
-        pack_gqa,
-        arch,
-        page_size not in [None, tile_n],  # paged KV non-TMA
-        use_2cta_instrs,
-        q_subtile_factor,
-        mma_pv_is_rs,
-        intra_wg_overlap,
-        use_clc_scheduler,
-        qv is not None,
-        gather_kv_length,
-        sparse_kv,
-        disable_sparse_kv_bitmask,
-        fa_logging.get_fa_log_level(),
+    compile_key = make_compile_key(
+        semantic=(
+            dtype,
+            head_dim,
+            head_dim_v,
+            qhead_per_kvhead,
+            causal,
+            score_mod_hash,
+            mask_mod_hash,
+            use_block_sparsity,
+            block_sparse_broadcast_pattern,
+            aux_tensor_metadata,
+            lse is None,
+            cu_seqlens_q is None,
+            cu_seqlens_k is None,
+            seqused_q is None,
+            seqused_k is None,
+            page_table is not None,
+            window_size_left is not None,
+            window_size_right is not None,
+            learnable_sink is not None,
+            q_descale is not None,
+            k_descale is not None,
+            v_descale is not None,
+            block_sparse_tensors is None or block_sparse_tensors.cu_total_m_blocks is None,
+            block_sparse_tensors is None or block_sparse_tensors.cu_block_idx_offsets is None,
+            arch,
+            page_size not in [None, tile_n],  # paged KV non-TMA
+            qv is not None,
+            gather_kv_length,
+            sparse_kv,
+            disable_sparse_kv_bitmask,
+        ),
+        schedule=(
+            tile_m,
+            tile_n,
+            q_stage,
+            num_threads,
+            is_split_kv,
+            pack_gqa,
+            use_2cta_instrs,
+            q_subtile_factor,
+            mma_pv_is_rs,
+            intra_wg_overlap,
+            use_clc_scheduler,
+        ),
+        instrumentation=(fa_logging.get_kernel_log_level(),),
     )
 
     if compile_key not in _flash_attn_fwd.compile_cache:

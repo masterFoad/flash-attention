@@ -6,6 +6,7 @@ import pickle
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from getpass import getuser
 from pathlib import Path
@@ -29,6 +30,41 @@ for _lib_path in cute.runtime.find_runtime_libraries(enable_tvm_ffi=False):
 
 CompileKeyType: TypeAlias = tuple[Hashable, ...]
 CallableFunction: TypeAlias = JitCompiledFunction | tvm_ffi.Function
+
+
+@dataclass(frozen=True)
+class CompileKeyParts:
+    """Structured kernel-cache key sections.
+
+    ``semantic`` fields affect the mathematical kernel contract, tensor layout,
+    or generated code correctness. ``schedule`` fields affect the concrete
+    implementation strategy. ``instrumentation`` fields affect generated debug
+    code but not attention semantics.  Keeping the sections explicit prevents
+    accidental cache-cardinality growth from representation-only fields while
+    still producing a plain hashable tuple for existing JIT cache machinery.
+    """
+
+    semantic: CompileKeyType
+    schedule: CompileKeyType = ()
+    instrumentation: CompileKeyType = ()
+
+    def as_tuple(self) -> CompileKeyType:
+        return (
+            ("semantic", self.semantic),
+            ("schedule", self.schedule),
+            ("instrumentation", self.instrumentation),
+        )
+
+
+def make_compile_key(
+    *,
+    semantic: tuple[Hashable, ...],
+    schedule: tuple[Hashable, ...] = (),
+    instrumentation: tuple[Hashable, ...] = (),
+) -> CompileKeyType:
+    """Build a structured compile key as a regular hashable tuple."""
+
+    return CompileKeyParts(semantic, schedule, instrumentation).as_tuple()
 
 # Enable cache via `FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED=1`
 CUTE_DSL_CACHE_ENABLED: bool = os.getenv("FLASH_ATTENTION_CUTE_DSL_CACHE_ENABLED", "0") == "1"

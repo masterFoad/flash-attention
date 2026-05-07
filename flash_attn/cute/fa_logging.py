@@ -21,8 +21,9 @@ Set via environment variable::
 Device-side ``cute.printf`` calls are compile-time eliminated via
 ``cutlass.const_expr`` when the log level is below the callsite threshold,
 so there is zero performance cost when device logging is off.
-Changing the log level after kernel compilation requires a recompile
-(the level participates in the forward compile key).
+Changing between device logging levels after kernel compilation requires a recompile
+(the kernel log level participates in the forward compile key). Host-only level 1
+uses the same kernel cache entries as level 0.
 """
 
 import logging
@@ -72,6 +73,17 @@ _configure_default_handler()
 
 def get_fa_log_level() -> int:
     return _fa_log_level
+
+
+def get_kernel_log_level() -> int:
+    """Return the log level that can affect generated kernel code.
+
+    Level 1 is host-only logging, so it must not force a kernel-cache miss.
+    Levels 2 and 3 can enable device-side ``cute.printf`` and therefore remain
+    part of compile keys.
+    """
+
+    return _fa_log_level if _fa_log_level >= 2 else 0
 
 
 def set_fa_log_level(level: int | str) -> None:

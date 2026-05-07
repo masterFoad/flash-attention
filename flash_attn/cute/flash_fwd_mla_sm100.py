@@ -636,7 +636,7 @@ class FlashAttentionMLAForwardSm100:
         )
         self.tile_scheduler_cls = TileScheduler
         grid_dim = TileScheduler.get_grid_shape(tile_sched_params)
-        fa_printf(1, "grid = {}", grid_dim)
+        fa_printf(2, "grid = {}", grid_dim)
 
         # ==== Named Barrier ====
         self.cpasync_barrier = cutlass.pipeline.NamedBarrier(
